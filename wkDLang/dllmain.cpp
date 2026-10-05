@@ -2,9 +2,8 @@
 
 #include <Windows.h>
 
-#include <filesystem>
-
 #include "DW2Lang.h"
+#include "hooks/TrueTypeFonts.hpp"
 
 bool isTextSection(const BYTE* arr, size_t size) {
     const char* textSection = ".text";
@@ -64,7 +63,9 @@ BOOL APIENTRY DllMain( HMODULE hModule,
 
         std::string langPath = GetProfileString("Language");
 
-        if (!std::filesystem::exists(langPath))
+        // GetFileAttributes is available on XP; std::filesystem can introduce
+        // imports requiring newer Windows even before font hooks are used.
+        if (GetFileAttributesA(langPath.c_str()) == INVALID_FILE_ATTRIBUTES)
             return -1;
 
         try {
@@ -85,11 +86,22 @@ BOOL APIENTRY DllMain( HMODULE hModule,
         {
             return -1;
         }
+
+        if (GetProfileInt("TrueTypeFonts"))
+        {
+            TrueTypeFonts::Config config;
+            if (TrueTypeFonts::LoadConfig(config, L".\\wkDLang.ini", static_cast<UINT>(lang.CodePage)))
+                TrueTypeFonts::Hook(config);
+        }
     }
     break;
     case DLL_THREAD_ATTACH:
     case DLL_THREAD_DETACH:
+        break;
     case DLL_PROCESS_DETACH:
+        // The OS owns process-exit cleanup; restore hooks on an explicit unload.
+        if (!lpReserved)
+            TrueTypeFonts::Unhook();
         break;
     }
     return TRUE;
