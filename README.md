@@ -19,6 +19,13 @@ The latest version can always be downloaded from [here](https://github.com/Dawid
 [Settings]
 Enabled=0
 Language=MyLang.dw2lang
+TrueTypeFonts=0
+
+[Fonts]
+Face=Arial
+CodePage=0
+OffsetX=0
+OffsetY=0
 ```
 
 # Notes

@@ -401,6 +401,17 @@ namespace TrueTypeFonts
         uintptr_t* bitmapTable = nullptr;
     };
 
+    inline bool ExternalExecutable(uintptr_t address, uintptr_t codeBase, size_t imageSize)
+    {
+        if (address >= codeBase && address - codeBase < imageSize) return false;
+        MEMORY_BASIC_INFORMATION memory = {};
+        if (VirtualQuery(reinterpret_cast<const void*>(address), &memory, sizeof(memory)) != sizeof(memory) ||
+            memory.State != MEM_COMMIT || (memory.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return false;
+        const DWORD protection = memory.Protect & 0xff;
+        return protection == PAGE_EXECUTE || protection == PAGE_EXECUTE_READ ||
+            protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
+    }
+
     inline bool FindBindings(BYTE* image, size_t imageSize, uintptr_t codeBase, Bindings& out)
     {
         out = Bindings();
@@ -430,13 +441,19 @@ namespace TrueTypeFonts
             0x00,0x00,0x55,0x7e,0x42,0x8d,0xb9,0x0c,0x08,0x00,0x00,0x8b,0x74,0x24,0x14,
             0x0f,0xbf,0x07,0x66,0x8b,0x2e,0x8d,0x14,0x40,0x66,0x39,0x6c,0x51,0x08 };
         static const BYTE fontPaletteStore[] = { 0x89,0x9c,0xbe,0x50,0x48,0x00,0x00 };
+        // W2-Render replaces only the five-byte prologue of palette insert
+        // with a near jump. We never call that routine: its remaining code
+        // verifies the palette field offsets we read. Keep those bytes strict
+        // while allowing this entry detour, without touching the detour itself.
         if (imageSize < 0x5a0e0 + sizeof(paletteInsertCode) ||
             std::memcmp(image + 0xc3b0, renderCode, sizeof(renderCode)) ||
             std::memcmp(image + 0xc410, measureCode, sizeof(measureCode)) ||
             std::memcmp(image + 0xc460, charCode, sizeof(charCode)) ||
             std::memcmp(image + 0x3e970, bitmapCode, sizeof(bitmapCode)) ||
             std::memcmp(image + 0xb950, paletteCode, sizeof(paletteCode)) ||
-            std::memcmp(image + 0x5a0e0, paletteInsertCode, sizeof(paletteInsertCode))) return false;
+            (std::memcmp(image + 0x5a0e0, paletteInsertCode, sizeof(paletteInsertCode)) &&
+                (image[0x5a0e0] != 0xe9 || std::memcmp(image + 0x5a0e0 + 5,
+                    paletteInsertCode + 5, sizeof(paletteInsertCode) - 5)))) return false;
         bool foundStore = false;
         for (size_t offset = 0xc130; offset + sizeof(fontPaletteStore) <= 0xc270; ++offset)
             foundStore |= !std::memcmp(image + offset, fontPaletteStore, sizeof(fontPaletteStore));
@@ -464,7 +481,14 @@ namespace TrueTypeFonts
                     if (out.fontTable) return false;
                     out.fontTable = reinterpret_cast<uintptr_t*>(image + offset + 8);
                 }
-                if (!std::memcmp(image + offset, bitmapPattern, sizeof(bitmapPattern)))
+                // Split zoom hooks the size query (slot 1). Font blitting
+                // relies on the unchanged destructor/pixel methods; retain
+                // those exact entries and permit an executable external size
+                // hook. Keep the live table so the renderer retains ownership.
+                const auto* bitmap = reinterpret_cast<const uintptr_t*>(image + offset);
+                if (bitmap[0] == bitmapPattern[0] &&
+                    !std::memcmp(bitmap + 2, bitmapPattern + 2, sizeof(bitmapPattern) - 2 * sizeof(uintptr_t)) &&
+                    (bitmap[1] == bitmapPattern[1] || ExternalExecutable(bitmap[1], codeBase, imageSize)))
                 {
                     if (out.bitmapTable) return false;
                     out.bitmapTable = reinterpret_cast<uintptr_t*>(image + offset);
@@ -615,9 +639,11 @@ namespace TrueTypeFonts
         {
             WriteTable(state.bindings.fontTable, state.original);
             DeleteCriticalSection(&state.lock);
+            OutputDebugStringA("wkDLang: cannot install font hooks; TrueTypeFonts skipped.\n");
             return false;
         }
         state.installed = true;
+        OutputDebugStringA("wkDLang: TrueType font hooks installed.\n");
         return true;
     }
 
