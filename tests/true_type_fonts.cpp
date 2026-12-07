@@ -601,6 +601,86 @@ static void TestDllIntegration(const wchar_t* dllPath)
     std::cout << "DLL load/unload and translation encodings passed\n";
 }
 
+static void TestAllianceFonts(const wchar_t* provider)
+{
+    Require(!GetModuleHandleW(L"wkExtendedOptions.dll"), "Alliance provider already loaded");
+    FontSpec original[28] = {};
+    for (int id = 1; id <= 27; ++id) Require(GetFontSpec(id, original[id]), "Missing stock font");
+    FontSpec spec;
+    Require(!GetFontSpec(28, spec), "Claimed an unknown custom font without alliances");
+    HMODULE module = LoadLibraryW(provider);
+    Require(module != nullptr, "Cannot load alliance font provider");
+    using ConfigureFn = int(__cdecl*)(const int*, int);
+    const auto configure = reinterpret_cast<ConfigureFn>(GetProcAddress(module, "SetTestAlliances"));
+    Require(configure != nullptr && GetProcAddress(module, "wkExtendedOptions_ResolveFontId"),
+            "Missing alliance font ABI exports");
+    struct Case { int count, groups[6], colours[6]; };
+    const Case cases[] = {
+        {6,{4,2,2,2,0,0},{4,2,2,2,1,3}},
+        {6,{2,3,4,5,6,1},{2,3,4,5,6,1}},
+        {2,{2,1},{2,1}},
+        {0,{},{}}
+    };
+    Config config;
+    for (int group = 0; group < 4; ++group) config.offsets[group] = {group + 10, group + 20};
+    std::vector<BYTE> display(0x49d0 + 8 * 4, 0);
+    GamePalette palette = {};
+    palette.usedCount = 28;
+    for (int i = 1; i <= 28; ++i)
+    {
+        palette.usedIndices[i - 1] = static_cast<WORD>(i);
+        const COLORREF colour = i == 1 ? RGB(0,0,0) : original[i - 1].colour;
+        palette.colours[i][0] = GetRValue(colour);
+        palette.colours[i][1] = GetGValue(colour);
+        palette.colours[i][2] = GetBValue(colour);
+    }
+    *reinterpret_cast<GamePalette**>(display.data() + 0x49d0 + 4) = &palette;
+    for (int id = 1; id <= 30; ++id)
+    {
+        *reinterpret_cast<int*>(display.data() + 0x4850 + id * 4) = 1;
+        *reinterpret_cast<void**>(display.data() + 0x4950 + id * 4) = reinterpret_cast<void*>(1);
+    }
+    for (const auto& test : cases)
+    {
+        Require(configure(test.groups, test.count) == 1, "Cannot configure alliance provider");
+        for (int id = 1; id <= 30; ++id)
+        {
+            int resource = id;
+            if (test.count)
+            {
+                if (id == 28) resource = 9;
+                else if (id == 29) resource = 1;
+                else if (id == 30) resource = 17;
+                else for (int first : {1,9,17})
+                    if (id >= first && id < first + test.count)
+                        resource = first + test.colours[id - first] - 1;
+            }
+            if (resource > 27)
+            {
+                Require(!LoadedFont(display.data(), id, spec), "Disabled alliance alias was rendered");
+                continue;
+            }
+            Require(LoadedFont(display.data(), id, spec) && spec.height == original[resource].height &&
+                    spec.colour == original[resource].colour,
+                    "TrueType colour/height differs from the native alliance font resource");
+            BYTE face = 0, outline = 0;
+            FontColours(display.data(), id, spec.colour, face, outline);
+            Require(face && outline && palette.colours[face][0] == GetRValue(spec.colour) &&
+                    palette.colours[face][1] == GetGValue(spec.colour) &&
+                    palette.colours[face][2] == GetBValue(spec.colour),
+                    "Alliance text selected the wrong registered palette index");
+            const int group = resource >= 24 ? 3 : (resource - 1) / 8;
+            const Position offset = DrawOffset(config, id);
+            Require(offset.x == config.offsets[group].x && offset.y == config.offsets[group].y,
+                    "Alliance font or fixed-red alias used the wrong offset settings");
+        }
+    }
+    Require(FreeLibrary(module) != 0, "Cannot unload alliance provider");
+    Require(GetFontSpec(1, spec) && spec.colour == original[1].colour && !GetFontSpec(28, spec),
+            "Kept a stale resolver after the alliance DLL was unloaded");
+    std::cout << "Alliance font bridge, all colours/sizes, fixed red warnings, offsets and load order passed\n";
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     try
@@ -615,6 +695,7 @@ int wmain(int argc, wchar_t** argv)
         if (argc > 1) TestFixtures(argv[1], mapping.image);
         if (argc > 2) Preview(argv[2]);
         if (argc > 3) TestDllIntegration(argv[3]);
+        if (argc > 4) TestAllianceFonts(argv[4]);
         std::cout << "TrueType font tests passed\n";
         return 0;
     }

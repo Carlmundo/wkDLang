@@ -18,6 +18,25 @@
 
 namespace TrueTypeFonts
 {
+    inline int ResolveFontResource(int id)
+    {
+        // Query at use time: WormKit may load wkExtendedOptions after us.
+        // Do not cache a missing provider or keep a pointer across DLL unloads.
+        const HMODULE module = GetModuleHandleW(L"wkExtendedOptions.dll");
+        if (module)
+        {
+            using ResolveFn = int(__cdecl*)(int);
+            const auto resolve = reinterpret_cast<ResolveFn>(
+                GetProcAddress(module, "wkExtendedOptions_ResolveFontId"));
+            if (resolve)
+            {
+                const int resource = resolve(id);
+                if (resource >= 1 && resource <= 27) return resource;
+            }
+        }
+        return id;
+    }
+
     struct FontSpec
     {
         int height;
@@ -26,6 +45,7 @@ namespace TrueTypeFonts
 
     inline bool GetFontSpec(int id, FontSpec& spec)
     {
+        id = ResolveFontResource(id);
         static const COLORREF teamColours[7] = {
             RGB(0xf6, 0x7d, 0x7e), RGB(0x9e, 0x9c, 0xf8),
             RGB(0x88, 0xfe, 0x76), RGB(0xfa, 0xfe, 0x7c),
@@ -85,6 +105,7 @@ namespace TrueTypeFonts
 
     inline Position DrawOffset(const Config& config, int id)
     {
+        id = ResolveFontResource(id);
         if (id < 1 || id > 27) return {0, 0};
         return config.offsets[id >= 24 ? 3 : (id - 1) / 8];
     }
